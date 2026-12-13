@@ -1,0 +1,44 @@
+name: Publish Stremio catalogs
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '43 4,16 * * *'
+  push:
+    branches: [main]
+    paths: ['build.py', '.github/workflows/pages.yml']
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify configuration
+        env:
+          CONFIGURED: ${{ secrets.TMDB_API_KEY != '' }}
+        run: |
+          if [ "$CONFIGURED" != "true" ]; then
+            echo "::error::Add TMDB_API_KEY to this repository's Actions secrets and run again."
+            exit 1
+          fi
+      - name: Build static catalogs
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+        run: python3 build.py
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+      - name: Publish
+        id: deployment
+        uses: actions/deploy-pages@v4
