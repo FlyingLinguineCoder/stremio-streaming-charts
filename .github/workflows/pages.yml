@@ -24,17 +24,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Verify configuration
-        env:
-          CONFIGURED: ${{ secrets.TMDB_API_KEY != '' }}
-        run: |
-          if [ "$CONFIGURED" != "true" ]; then
-            echo "::error::Add TMDB_API_KEY to this repository's Actions secrets and run again."
-            exit 1
-          fi
-      - name: Build static catalogs
-        env:
-          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+      - name: Build keyless premiere catalogs
         run: python3 build.py
       - uses: actions/upload-pages-artifact@v3
         with:
