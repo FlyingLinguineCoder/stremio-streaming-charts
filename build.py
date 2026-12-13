@@ -1,142 +1,115 @@
-"""Build static Stremio catalogs. The upstream repository is read-only."""
+"""Public Stremio premiere catalogs. No account credentials or write access."""
 import datetime as dt
 import json
-import os
 import re
 import time
+import unicodedata
 from pathlib import Path
-from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import quote
+from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
 SOURCE = "https://raw.githubusercontent.com/FlyingLinguineCoder/kodi-streaming-charts/main/charts/"
-TODAY = dt.datetime.now(ZoneInfo("America/New_York")).date().isoformat()
+TODAY = dt.datetime.now(ZoneInfo("America/New_York")).date()
 OUT = Path("public")
 SERVICES = {
-    "netflix": ("Netflix", {8, 1796}), "max": ("HBO Max", {1899, 384}),
-    "disney-plus": ("Disney+", {337}), "apple-tv": ("Apple TV+", {350}),
-    "amazon-prime-video": ("Amazon Prime Video", {9, 119, 2100}),
-    "hulu": ("Hulu", {15}), "peacock": ("Peacock", {386, 387}),
-    "paramount-plus": ("Paramount+", {531, 582, 1853}),
+    "netflix": "Netflix", "max": "HBO Max", "disney-plus": "Disney+",
+    "apple-tv": "Apple TV+", "amazon-prime-video": "Amazon Prime Video",
+    "hulu": "Hulu", "peacock": "Peacock", "paramount-plus": "Paramount+",
 }
 
 
-def fetch(url, headers=None):
-    for attempt in range(4):
+def fetch(url):
+    for attempt in range(3):
         try:
-            with urlopen(Request(url, headers=headers or {}), timeout=18) as response:
+            req = Request(url, headers={"User-Agent": "USPremieres/1.0 (github.com/FlyingLinguineCoder/stremio-streaming-charts)"})
+            with urlopen(req, timeout=15) as response:
                 return json.load(response)
-        except HTTPError as error:
-            if error.code == 404:
+        except HTTPError as exc:
+            if exc.code == 404:
                 return {}
-            if error.code in (401, 403):
-                raise RuntimeError("Check TMDB_API_KEY or provider permissions") from None
-            if error.code != 429 and error.code < 500:
-                raise RuntimeError(f"HTTP {error.code}") from None
-        except (URLError, TimeoutError, ValueError):
+            if exc.code not in (429, 500, 502, 503, 504):
+                break
+        except (ValueError, URLError, TimeoutError):
             pass
         time.sleep(2 ** attempt)
-    raise RuntimeError("Source unavailable, keeping previous deployment")
+    return None
 
 
-def tmdb(path, **params):
-    key = os.environ["TMDB_API_KEY"].strip()
-    headers = {}
-    if re.fullmatch("[0-9a-fA-F]{32}", key):
-        params["api_key"] = key
-    else:
-        headers["Authorization"] = "Bearer " + key
-    time.sleep(0.085)
-    return fetch("https://api.themoviedb.org/3/" + path + "?" +
-                 urlencode(dict(params, language="en-US")), headers)
+def normalize(text):
+    return "".join(c for c in unicodedata.normalize("NFKD", text.casefold()) if c.isalnum())
 
 
-def valid_date(value):
-    try:
-        return dt.date.fromisoformat(value).isoformat() == value
-    except (ValueError, TypeError):
-        return False
-
-
-def eligible(item, kind):
-    if kind == "tv":
-        return 16 not in item.get("genre_ids", []) and not item.get("adult")
-    date = item.get("release_date")
-    return valid_date(date) and date <= TODAY and not item.get("adult")
-
-
-def card(detail, kind):
-    imdb = detail.get("imdb_id") or (detail.get("external_ids") or {}).get("imdb_id")
-    poster = detail.get("poster_path")
-    if not re.fullmatch(r"tt\d{7,12}", imdb or "") or not poster or detail.get("adult"):
-        return None
-    title = detail.get("title") or detail.get("name")
-    if not title or not re.fullmatch(r"/[\w.-]+", poster):
-        return None
-    return dict(id=imdb, type="movie" if kind == "movie" else "series",
-                name=title, poster="https://image.tmdb.org/t/p/w500" + poster,
-                description=detail.get("overview") or "")
-
-
-def trending(kind):
-    items = []
-    for page in range(1, 5):
-        rows = tmdb(f"trending/{kind}/week", page=page)["results"]
-        for row in rows:
-            if not eligible(row, kind):
+def film(row):
+    # Search supplies identity and a fallback image only. Never use a cinema date.
+    title = row["title"]
+    year = int(row["premiere_date"][:4])
+    matches = {}
+    result = fetch("https://v3-cinemeta.strem.io/catalog/movie/top/search=" + quote(title, safe="") + ".json")
+    for item in (result or {}).get("metas", []):
+        if normalize(item.get("name", "")) != normalize(title):
+            continue
+        y = str(item.get("releaseInfo") or item.get("year") or item.get("released") or "")[:4]
+        if y.isdigit() and year - 2 <= int(y) <= year:
+            matches[item["id"]] = item.get("poster")
+    if not matches:
+        # A unique exact film title and recent year are required.
+        q = quote(title, safe="")
+        data = fetch("https://v3.sg.media-imdb.com/suggestion/x/" + q + ".json")
+        for item in (data or {}).get("d", []):
+            if item.get("qid") not in ("movie", "tvMovie", "tvSpecial", "short"):
                 continue
-            info = tmdb(f"{kind}/{int(row['id'])}", append_to_response="external_ids,release_dates")
-            if kind == "movie":
-                if info.get("status") != "Released":
-                    continue
-                us = [d for country in info.get("release_dates", {}).get("results", [])
-                      if country["iso_3166_1"] == "US" for d in country["release_dates"]]
-                if us and not any(d["type"] in (2, 3, 4, 5, 6) and
-                                  valid_date(d["release_date"][:10]) and
-                                  d["release_date"][:10] <= TODAY for d in us):
-                    continue
-            elif any(g["id"] == 16 for g in info.get("genres", [])):
+            if normalize(item.get("l", "")) != normalize(title):
                 continue
-            item = card(info, kind)
-            if item and item["id"] not in {m["id"] for m in items}:
-                items.append(item)
-            if len(items) == 40:
-                return items
-    return items
+            if year - 2 <= (item.get("y") or 0) <= year:
+                matches[item["id"]] = (item.get("i") or {}).get("imageUrl")
+    if len(matches) == 1:
+        return next(iter(matches.items()))
 
 
-def premieres(kind):
-    suffix = "movies" if kind == "movie" else "shows"
-    rows = fetch(SOURCE + "upcoming_" + suffix + ".json")
-    result = {}
+def tv(row):
+    # Only US local subscription channels qualify. Global schedule alone is insufficient.
+    match = re.match(r"https://www\.tvmaze\.com/episodes/(\d+)/", row.get("source", ""))
+    if not match:
+        return
+    ep = fetch("https://api.tvmaze.com/episodes/" + match[1] + "?embed=show") or {}
+    show = ep.get("_embedded", {}).get("show") or {}
+    chan = show.get("webChannel") or {}
+    if (chan.get("country") or {}).get("code") != "US":
+        return
+    if ep.get("airdate") != row["premiere_date"] or ep.get("number") != 1 or ep.get("season") != row.get("season"):
+        return
+    if (show.get("externals") or {}).get("imdb") != row.get("imdb_id"):
+        return
+    aliases = {"max": "hbomax", "peacocktv": "peacock", "appletvplus": "appletv",
+               "primevideo": "amazonprimevideo", "paramountplus": "paramount", "disneyplus": "disney"}
+    slug = normalize(chan.get("name", ""))
+    if aliases.get(slug, slug) not in [normalize(SERVICES[s]) for s in row["services"] if s in SERVICES]:
+        return
+    return row["imdb_id"], (show.get("image") or {}).get("medium")
+
+
+def catalog(kind, rows):
+    cards = {}
     for row in sorted(rows, key=lambda r: r["premiere_date"]):
         date = row["premiere_date"]
-        if not valid_date(date) or date < TODAY:
+        if not re.fullmatch(r"\d{4}-\d\d-\d\d", date) or dt.date.fromisoformat(date) < TODAY:
             continue
-        providers = [s for s in row["services"] if s in SERVICES]
+        providers = [SERVICES[s] for s in row.get("services", []) if s in SERVICES]
         if not providers:
             continue
-        detail = tmdb(f"{kind}/{int(row['id'])}", append_to_response="external_ids,watch/providers")
-        item = card(detail, kind)
-        if not item or item["id"] in result:
+        time.sleep(0.6)
+        hit = film(row) if kind == "movie" else tv(row)
+        if not hit:
             continue
-        label = "US subscription premiere"
-        if kind == "tv":
-            if item["id"] != row.get("imdb_id"):
-                continue
-            us = detail.get("watch/providers", {}).get("results", {}).get("US", {})
-            available = {p["provider_id"] for p in us.get("flatrate", [])}
-            providers = [s for s in providers if available & SERVICES[s][1]]
-            season = row.get("season") or 1
-            if not providers or not any(s["season_number"] == season and s.get("air_date") == date
-                                        for s in detail.get("seasons", [])):
-                continue
-            label = f"Season {season} scheduled (US service carries series, date unconfirmed)"
-        service = ", ".join(SERVICES[s][0] for s in providers)
-        item["description"] = f"{label} on {service}, {date}.\n\n" + item["description"]
-        result[item["id"]] = item
-    return list(result.values())
+        imdb, poster = hit
+        if not re.fullmatch(r"tt\d{7,12}", imdb or "") or not (poster or "").startswith("https://"):
+            continue
+        label = "US subscription premiere" if kind == "movie" else f"US season {row['season']} premiere (TVmaze schedule)"
+        description = f"{label} on {', '.join(providers)}, {date}."
+        cards.setdefault(imdb, dict(id=imdb, type=kind, name=row["title"], poster=poster, description=description))
+    return list(cards.values())
 
 
 def write(path, data):
@@ -146,29 +119,27 @@ def write(path, data):
 
 
 def build():
-    if not os.getenv("TMDB_API_KEY", "").strip():
-        raise SystemExit("Missing TMDB_API_KEY in this repository's Actions secrets")
     catalogs = []
-    for group, fn in (("weekly", trending), ("premieres", premieres)):
-        for kind, typ in (("movie", "movie"), ("tv", "series")):
-            name = (("Trending Movies" if typ == "movie" else "Trending TV Shows")
-                    if group == "weekly" else
-                    ("Upcoming Movie Premieres" if typ == "movie" else "Upcoming TV Premieres"))
-            cid = "flc." + group + "." + typ
-            data = fn(kind)
-            print(name, len(data), flush=True)
-            if not data or any(m["type"] != typ for m in data):
-                raise RuntimeError("Empty or invalid catalog. Retaining previous deployment.")
-            catalogs.append(dict(id=cid, name=name, type=typ))
-            write(f"catalog/{typ}/{cid}.json", {"metas": data})
-    write("manifest.json", dict(id="org.flyinglinguine.uscharts", version="1.0.0",
-          name="US Streaming Charts", resources=["catalog"], types=["movie", "series"],
-          catalogs=catalogs, description="TMDb weekly rankings and US subscription schedules. TV dates are provisional."))
-    (OUT / "index.html").write_text('<title>US Streaming Charts</title><h1>US Streaming Charts</h1>'
-        '<p><a href="manifest.json">Stremio manifest</a></p><p>TV premiere dates are provisional. '
-        'US provider information via JustWatch. This product uses the TMDB API but is not endorsed or certified by TMDB.</p>')
+    for typ, suffix, label in (("movie", "movies", "Movie"), ("series", "shows", "TV")):
+        rows = fetch(SOURCE + "upcoming_" + suffix + ".json")
+        if not isinstance(rows, list):
+            raise RuntimeError("Public feed unavailable")
+        cards = catalog(typ, rows)
+        print(typ, len(cards), "matched out of", len(rows), flush=True)
+        if not cards:
+            raise RuntimeError("No eligible titles, retaining previous deployment")
+        cid = "flc.premieres." + typ
+        catalogs.append(dict(id=cid, name=f"Upcoming {label} Premieres", type=typ))
+        write(f"catalog/{typ}/{cid}.json", {"metas": cards})
+    write("manifest.json", dict(id="org.flyinglinguine.uscharts", version="1.1.0",
+          name="US Streaming Premieres", resources=["catalog"], types=["movie", "series"],
+          catalogs=catalogs, description="US subscription premieres. TV schedule via TVmaze (CC BY-SA)."))
+    (OUT / "index.html").write_text('<title>US Streaming Premieres</title><h1>US Streaming Premieres</h1>'
+        '<a href="manifest.json">Stremio manifest</a><p>TV schedule adapted from '
+        '<a href="https://www.tvmaze.com/">TVmaze</a> under '
+        '<a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA</a>. '
+        'Movie IDs and artwork via Cinemeta and IMDb. Dates may change.</p>')
 
 
 if __name__ == "__main__":
     build()
-

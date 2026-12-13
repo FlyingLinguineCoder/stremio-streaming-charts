@@ -1,17 +1,9 @@
-# US Streaming Charts for Stremio
+# US Streaming Premieres
 
-This standalone catalog add-on reads the two public premiere feeds from kodi-streaming-charts over HTTPS. It has no write access to that repository. No Stremio account, debrid settings or watchlists are used.
+[Stremio manifest](https://flyinglinguinecoder.github.io/stremio-streaming-charts/manifest.json)
 
-The workflow builds twice daily at 04:43 and 16:43 UTC. Set TMDB_API_KEY in this repository's Actions secrets to a TMDB v3 API key or read access token and run Publish Stremio catalogs. Only public catalog data is deployed.
+This standalone catalog add-on reads public movie and TV premiere dates from kodi-streaming-charts over HTTPS. It has no write access to the source project. No API key, Stremio login, debrid settings or watchlists are used. Weekly discovery remains with the user's metadata provider.
 
-[Stremio manifest](https://flyinglinguinecoder.github.io/stremio-streaming-charts/manifest.json) (available after the first successful deployment)
+GitHub Actions builds at 04:43 and 16:43 UTC. Movie dates come from the US subscription feed. Cinemeta and IMDb provide identity and poster matches. Only unique exact-name matches within two years of the premiere are included. A match is not proof of identity.
 
-* Trending Movies uses TMDB's weekly rankings and excludes unreleased titles.
-* Trending TV Shows uses the weekly TV rankings and excludes animation.
-* Upcoming Movie Premieres uses US subscription dates from the public movie feed.
-* Upcoming TV Premieres checks the US subscription provider, IMDb identity and TMDB season date against the supplied schedule. The series being carried in the US does not independently confirm a US season premiere. This may omit new shows.
-
-If a feed fails or a catalog has no eligible titles, the previous deployment remains live. Posters use TMDB and titles link by IMDb ID. Streaming availability data provided by JustWatch via TMDB.
-
-This product uses the TMDB API but is not endorsed or certified by TMDB.
-
+TV schedules adapted from [TVmaze](https://www.tvmaze.com/) under [CC BY-SA](https://creativecommons.org/licenses/by-sa/4.0/). TV titles must match the IMDb ID, first episode, season, date and US web channel. Global-only schedules are omitted. A failed or empty build leaves the prior deployment in place.
